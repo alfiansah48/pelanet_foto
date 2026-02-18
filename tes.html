@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <title>🪐 Saturn AR - Professional Explorer</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { 
+            margin: 0; overflow: hidden; 
+            background: radial-gradient(ellipse at center, #0a0a1a 0%, #000000 100%); 
+            font-family: 'Inter', 'Segoe UI', sans-serif; 
+        }
+        #hud { 
+            position: absolute; top: 30px; left: 30px; 
+            color: #00f2ff; 
+            background: rgba(0, 0, 0, 0.8); 
+            backdrop-filter: blur(20px) saturate(180%); 
+            padding: 20px; 
+            border-radius: 16px; 
+            border: 1px solid rgba(0, 242, 255, 0.4); 
+            z-index: 100; min-width: 260px; 
+        }
+        #hud-title { 
+            font-size: 17px; font-weight: 900; letter-spacing: 2px; 
+            background: linear-gradient(135deg, #00f2ff, #ff00ff); 
+            background-clip: text; -webkit-background-clip: text; -webkit-text-fill-color: transparent; 
+            margin-bottom: 12px; text-transform: uppercase; 
+        }
+        #status, #gesture, #zoom-info { font-size: 12px; padding: 8px 12px; margin-top: 6px; border-radius: 8px; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.1); }
+        #photo-counter { margin-top: 14px; font-size: 14px; color: #00ff88; font-weight: 800; text-align: center; padding: 10px; background: rgba(0, 255, 136, 0.1); border-radius: 8px; border: 1px solid rgba(0, 255, 136, 0.3); }
+        #cam-container { position: absolute; bottom: 30px; right: 30px; width: 240px; height: 180px; border: 2px solid rgba(0, 242, 255, 0.5); border-radius: 16px; overflow: hidden; transform: scaleX(-1); background: #000; }
+        video, #hand-canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; }
+        #loading { position: fixed; inset: 0; background: #000; color: #00f2ff; display: flex; flex-direction: column; justify-content: center; align-items: center; z-index: 1000; }
+        .spinner { width: 50px; height: 50px; border: 3px solid rgba(0,242,255,0.2); border-top-color: #00f2ff; border-radius: 50%; animation: spin 1s linear infinite; margin-bottom: 20px; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        #instructions { position: absolute; top: 30px; right: 30px; background: rgba(0,0,0,0.85); padding: 20px; border-radius: 16px; color: #fff; font-size: 11px; max-width: 220px; z-index: 100; border: 1px solid rgba(255, 255, 255, 0.1); }
+    </style>
+</head>
+<body>
+
+<div id="loading"><div class="spinner"></div><div>RESTORING GALLERY DATA...</div></div>
+
+<div id="hud">
+    <div id="hud-title">🪐 SATURN EXPLORER</div>
+    <div id="status">🔍 Waiting for Hand...</div>
+    <div id="gesture">Gesture: Standby</div>
+    <div id="zoom-info">View: Standard</div>
+    <div id="photo-counter">SCAN PROGRESS: 0%</div>
+</div>
+
+<div id="instructions">
+    <p style="color:#00f2ff; margin-bottom:8px; font-weight: 700;">COMMANDS:</p>
+    <p>🤘 <b>Rock:</b> Deep Scan Core</p>
+    <p>🤏 <b>Pinch:</b> Zoom & Navigation</p>
+    <p>🖐️ <b>Open Hand:</b> Particle Reset</p>
+</div>
+
+<div id="cam-container"><video id="video" autoplay playsinline></video><canvas id="hand-canvas"></canvas></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+
+<script>
+(function() {
+    const THREE = window.THREE;
+    const NUM_INNER = 30; // Foto di dalam planet
+    const NUM_OUTER = 40; // Foto di cincin (lebih banyak)
+    const TOTAL_PHOTOS = NUM_INNER + NUM_OUTER;
+
+    const PHOTO_URLS = Array.from({length: TOTAL_PHOTOS}, (_, i) => {
+        const id = (i % 38) + 1;
+        const ext = (id === 1 || id === 11 || id === 12 || id === 13 || id === 14) ? '.jpeg' : '.jpg';
+        return `img/${id}${ext}`;
+    });
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(60, window.innerWidth/window.innerHeight, 1, 40000);
+    camera.position.z = 2500;
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(window.devicePixelRatio);
+    document.body.appendChild(renderer.domElement);
+
+    const worldGroup = new THREE.Group();
+    scene.add(worldGroup);
+
+    const planetGroup = new THREE.Group();
+    worldGroup.add(planetGroup);
+
+    // Starfield
+    const starGeo = new THREE.BufferGeometry();
+    const starPos = new Float32Array(3500 * 3);
+    for(let i = 0; i < 10500; i++) starPos[i] = (Math.random() - 0.5) * 20000;
+    starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+    const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xffffff, size: 1.2 }));
+    worldGroup.add(stars);
+
+    // Particles
+    const PARTICLE_COUNT = 22000; 
+    const pGeo = new THREE.BufferGeometry();
+    const pPos = new Float32Array(PARTICLE_COUNT * 3);
+    const pBase = new Float32Array(PARTICLE_COUNT * 3);
+    
+    for(let i = 0; i < PARTICLE_COUNT; i++) {
+        let i3 = i * 3;
+        if(i < 7000) { 
+            const r = 260 + Math.random() * 40;
+            const u = Math.random(), v = Math.random();
+            const th = 2 * Math.PI * u, ph = Math.acos(2 * v - 1);
+            pBase[i3] = r * Math.sin(ph) * Math.cos(th);
+            pBase[i3+1] = r * Math.sin(ph) * Math.sin(th);
+            pBase[i3+2] = r * Math.cos(ph);
+        } else { 
+            const a = Math.random() * Math.PI * 2, r = 500 + Math.random() * 450;
+            pBase[i3] = Math.cos(a) * r; pBase[i3+1] = (Math.random()-0.5)*20; pBase[i3+2] = Math.sin(a)*r;
+        }
+    }
+    pPos.set(pBase);
+    pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+    const saturnPoints = new THREE.Points(pGeo, new THREE.PointsMaterial({ size: 3, color: 0x00f2ff, transparent: true, opacity: 0.4, blending: THREE.AdditiveBlending }));
+    planetGroup.add(saturnPoints);
+
+    const innerGallery = new THREE.Group(); 
+    const outerGallery = new THREE.Group(); 
+    planetGroup.add(innerGallery);
+    planetGroup.add(outerGallery);
+    
+    let isRockGesture = false, foundTreasure = false, isExploding = false;
+    let scanTimer = 0, zoomTarget = 2500;
+    let worldRotX = 0, worldRotY = 0;
+    let autoRotY = 0;
+    const texLoader = new THREE.TextureLoader();
+
+    // LOAD PHOTOS
+    PHOTO_URLS.forEach((url, i) => {
+        texLoader.load(url, (tex) => {
+            const isInner = i < NUM_INNER;
+            const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0, side: THREE.FrontSide });
+            const mesh = new THREE.Mesh(new THREE.PlaneGeometry(isInner ? 90 : 140, isInner ? 70 : 100), mat);
+            
+            if (isInner) {
+                const phi = Math.acos(-1 + (2 * i) / NUM_INNER);
+                const theta = Math.sqrt(NUM_INNER * Math.PI) * phi;
+                const r = 120 + Math.random() * 60; // Di dalam core
+                mesh.position.set(r * Math.sin(phi) * Math.cos(theta), r * Math.sin(phi) * Math.sin(theta), r * Math.cos(phi));
+                innerGallery.add(mesh);
+            } else {
+                const angle = ((i - NUM_INNER) / NUM_OUTER) * Math.PI * 2;
+                const r = 600 + Math.random() * 400;
+                mesh.position.set(Math.cos(angle) * r, (Math.random()-0.5)*300, Math.sin(angle) * r);
+                mesh.userData.baseY = mesh.position.y;
+                mesh.userData.offset = Math.random() * 10;
+                outerGallery.add(mesh);
+            }
+        });
+    });
+
+    const hands = new Hands({ locateFile: (f) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}` });
+    hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.8 });
+
+    hands.onResults(res => {
+        document.getElementById("loading").style.display = "none";
+        const canvasCtx = document.getElementById("hand-canvas").getContext("2d");
+        canvasCtx.clearRect(0, 0, 640, 480);
+        if (res.multiHandLandmarks && res.multiHandLandmarks.length > 0) {
+            const l = res.multiHandLandmarks[0];
+            drawConnectors(canvasCtx, l, HAND_CONNECTIONS, { color: '#00f2ff', lineWidth: 2 });
+            isRockGesture = l[4].y < l[3].y && l[20].y < l[18].y && l[8].y > l[6].y && l[12].y > l[10].y;
+            const dist = Math.hypot(l[4].x - l[8].x, l[4].y - l[8].y);
+            worldRotX = (l[8].y - 0.5) * Math.PI;
+            if (isRockGesture) {
+                scanTimer += 1.2;
+                if (scanTimer < 100) { zoomTarget = 80; foundTreasure = false; } 
+                else { zoomTarget = 1800; foundTreasure = true; }
+            } else if (dist < 0.08) {
+                worldRotY = (l[8].x - 0.5) * Math.PI * 2;
+                if (dist < 0.04) zoomTarget -= 100; else if (dist > 0.06) zoomTarget += 100;
+            } else { scanTimer = 0; }
+            if (!isRockGesture) zoomTarget = Math.max(1300, zoomTarget);
+            isExploding = [8, 12, 16, 20].filter(i => l[i].y < l[i - 2].y).length >= 3;
+        } else { isRockGesture = foundTreasure = false; scanTimer = 0; zoomTarget = 2500; }
+        document.getElementById("photo-counter").textContent = `SCAN PROGRESS: ${Math.floor(Math.min(100, scanTimer))}%`;
+    });
+
+    const cam = new Camera(document.getElementById("video"), { onFrame: async () => await hands.send({image: document.getElementById("video")}), width: 640, height: 480 });
+    cam.start();
+
+    function animate() {
+        requestAnimationFrame(animate);
+        const t = Date.now() * 0.001;
+        camera.position.z += (zoomTarget - camera.position.z) * 0.05;
+        worldGroup.rotation.x += (worldRotX - worldGroup.rotation.x) * 0.05;
+        worldGroup.rotation.y += (worldRotY - worldGroup.rotation.y) * 0.05;
+        autoRotY += (isRockGesture && !foundTreasure) ? 0.06 : (foundTreasure ? 0.008 : 0.015);
+        planetGroup.rotation.y = autoRotY;
+
+        innerGallery.children.forEach(m => {
+            m.material.opacity = THREE.MathUtils.lerp(m.material.opacity, (isRockGesture && !foundTreasure) ? 1 : 0, 0.1);
+            m.lookAt(camera.position); // Tetap hadap kamera biar ga kebalik
+        });
+
+        outerGallery.children.forEach(m => {
+            m.material.opacity = THREE.MathUtils.lerp(m.material.opacity, foundTreasure ? 1 : 0, 0.05);
+            if (foundTreasure) {
+                m.position.y = m.userData.baseY + Math.sin(t + m.userData.offset) * 30;
+                m.lookAt(camera.position);
+            }
+        });
+
+        const p = pGeo.attributes.position.array;
+        for(let i = 0; i < PARTICLE_COUNT * 3; i++) {
+            p[i] += (isExploding) ? (Math.random()-0.5)*40 : (pBase[i] - p[i]) * 0.1;
+        }
+        pGeo.attributes.position.needsUpdate = true;
+        renderer.render(scene, camera);
+    }
+    animate();
+    window.addEventListener('resize', () => { camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth, window.innerHeight); });
+})();
+</script>
+</body>
+</html>
